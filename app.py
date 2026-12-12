@@ -21,6 +21,7 @@ from trellis2.pipelines import Trellis2ImageTo3DPipeline
 from trellis2.renderers import EnvMap
 from trellis2.utils import render_utils, fbx_export
 import o_voxel
+from o_voxel import smart_lowpoly
 
 
 MAX_SEED = np.iinfo(np.int32).max
@@ -477,7 +478,9 @@ def image_to_3d(
 
 def extract_glb(
     state: dict,
+    face_mode: str,
     decimation_target: int,
+    lowpoly_platform: str,
     texture_size: int,
     bake_normal_map: bool,
     export_fbx: bool,
@@ -489,7 +492,9 @@ def extract_glb(
 
     Args:
         state (dict): The state of the generated 3D model.
-        decimation_target (int): The target face count for decimation.
+        face_mode (str): 'Manual' uses decimation_target; 'Auto' adapts the face count to the object.
+        decimation_target (int): The target face count for decimation (Manual mode).
+        lowpoly_platform (str): Face range for Auto mode: mobile, vr or desktop.
         texture_size (int): The texture resolution.
         bake_normal_map (bool): Bake high-res detail into a normal map.
         export_fbx (bool): Also write an FBX file (needs Blender).
@@ -508,7 +513,8 @@ def extract_glb(
         attr_layout=pipeline.pbr_attr_layout,
         grid_size=res,
         aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
-        decimation_target=decimation_target,
+        decimation_target='auto' if face_mode == 'Auto' else decimation_target,
+        lowpoly_platform=lowpoly_platform,
         texture_size=texture_size,
         remesh=True,
         remesh_band=1,
@@ -522,6 +528,9 @@ def extract_glb(
     glb_path = os.path.join(user_dir, f'sample_{timestamp}.glb')
     glb.export(glb_path, extension_webp=True)
     torch.cuda.empty_cache()
+    if 'lowpoly' in glb.metadata:
+        gr.Info(f"Auto low poly: {glb.metadata['face_target']:,} faces "
+                f"(object complexity {glb.metadata['lowpoly']['complexity']:.2f})")
     fbx_path = None
     if export_fbx:
         try:
@@ -545,7 +554,16 @@ with gr.Blocks(delete_cache=(600, 600)) as demo:
             resolution = gr.Radio(["512", "1024", "1536"], label="Resolution", value="1024")
             seed = gr.Slider(0, MAX_SEED, label="Seed", value=0, step=1)
             randomize_seed = gr.Checkbox(label="Randomize Seed", value=True)
-            decimation_target = gr.Slider(10000, 1000000, label="Decimation Target (faces)", value=PROFILE['glb']['decimation_target'], step=10000)
+            face_mode = gr.Radio(["Manual", "Auto"], label="Face count mode", value="Manual",
+                                 info="Manual: you set the faces. Auto: fit the face count to the object.")
+            decimation_target = gr.Slider(1000, 1000000, label="Decimation Target (faces)", value=PROFILE['glb']['decimation_target'], step=1000)
+            lowpoly_platform = gr.Dropdown(
+                [f"{k}" for k in smart_lowpoly.PLATFORM_PRESETS], value=smart_lowpoly.DEFAULT_PLATFORM,
+                label="Auto mode target platform", visible=False,
+                info=", ".join(f"{k}: {a:,}-{b:,} faces" for k, (a, b) in smart_lowpoly.PLATFORM_PRESETS.items()))
+            face_mode.change(
+                lambda m: (gr.update(visible=m == "Manual"), gr.update(visible=m == "Auto")),
+                inputs=face_mode, outputs=[decimation_target, lowpoly_platform])
             texture_size = gr.Slider(1024, 4096, label="Texture Size", value=PROFILE['glb']['texture_size'], step=1024)
             bake_normal_map = gr.Checkbox(label="Bake Normal Map (keeps detail at low face counts)", value=PROFILE['glb']['bake_normal_map'])
             export_fbx = gr.Checkbox(
@@ -633,7 +651,7 @@ with gr.Blocks(delete_cache=(600, 600)) as demo:
         lambda: gr.Walkthrough(selected=1), outputs=walkthrough
     ).then(
         extract_glb,
-        inputs=[output_buf, decimation_target, texture_size, bake_normal_map, export_fbx],
+        inputs=[output_buf, face_mode, decimation_target, lowpoly_platform, texture_size, bake_normal_map, export_fbx],
         outputs=[glb_output, download_btn, download_fbx_btn],
     )
         

@@ -10,6 +10,7 @@ from flex_gemm.ops.grid_sample import grid_sample_3d
 import nvdiffrast.torch as dr
 import cumesh
 from . import normal_map as _nm
+from . import smart_lowpoly as _slp
 
 
 def to_glb(
@@ -21,7 +22,8 @@ def to_glb(
     aabb: Union[list, tuple, np.ndarray, torch.Tensor],
     voxel_size: Union[float, list, tuple, np.ndarray, torch.Tensor] = None,
     grid_size: Union[int, list, tuple, np.ndarray, torch.Tensor] = None,
-    decimation_target: int = 1000000,
+    decimation_target: Union[int, str] = 1000000,
+    lowpoly_platform: Union[str, Tuple[int, int]] = _slp.DEFAULT_PLATFORM,
     texture_size: int = 2048,
     remesh: bool = False,
     remesh_band: float = 1,
@@ -47,7 +49,11 @@ def to_glb(
         aabb: (2, 3) tensor of minimum and maximum coordinates of the volume
         voxel_size: (3,) tensor of size of each voxel
         grid_size: (3,) tensor of number of voxels in each dimension
-        decimation_target: target number of vertices for mesh simplification
+        decimation_target: target number of faces. An int sets the count by hand.
+            'auto' measures the mesh and picks a count that fits the object, within
+            the range of `lowpoly_platform` (see smart_lowpoly.py).
+        lowpoly_platform: only used with 'auto'. 'mobile', 'vr', 'desktop', or an
+            explicit (min_faces, max_faces) tuple.
         texture_size: size of the texture for baking
         remesh: whether to perform remeshing
         remesh_band: size of the remeshing band
@@ -115,6 +121,20 @@ def to_glb(
     if verbose:
         print(f"After filling holes: {mesh.num_vertices} vertices, {mesh.num_faces} faces")
     vertices, faces = mesh.read()
+
+    # --- Face budget: by hand, or adapted to the object ---
+    lowpoly_info = None
+    if isinstance(decimation_target, str):
+        if decimation_target != 'auto':
+            raise ValueError(f"decimation_target must be an int or 'auto', got '{decimation_target}'")
+        decimation_target, lowpoly_info = _slp.auto_face_budget(
+            vertices.cpu().numpy(), faces.cpu().numpy(), platform=lowpoly_platform)
+        if verbose:
+            print(f"Auto face budget: {decimation_target} faces "
+                  f"(complexity {lowpoly_info['complexity']:.2f}, {lowpoly_info['components']} parts, "
+                  f"range {lowpoly_info['min_faces']}-{lowpoly_info['max_faces']})")
+    else:
+        decimation_target = _slp.validate_manual_target(decimation_target, faces.shape[0])
     if use_tqdm:
         pbar.update(1)
         
@@ -344,6 +364,9 @@ def to_glb(
         process=False,
         visual=trimesh.visual.TextureVisuals(uv=uvs_np, material=material)
     )
+    textured_mesh.metadata['face_target'] = int(decimation_target)
+    if lowpoly_info is not None:
+        textured_mesh.metadata['lowpoly'] = lowpoly_info
     
     if use_tqdm:
         pbar.update(1)

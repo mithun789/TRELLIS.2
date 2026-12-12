@@ -175,6 +175,30 @@ Upon execution, the script generates the following files:
 
 **Note:** The `.glb` file is exported in `OPAQUE` mode by default. Although the alpha channel is preserved within the texture map, it is not active initially. To enable transparency, import the asset into your 3D software and manually connect the texture's alpha channel to the material's opacity or alpha input.
 
+#### Smart low poly (game-ready meshes for VR and mobile)
+
+Tools that advertise "smart low poly" do two things: they decimate with an error metric so triangles stay where the surface bends, and they bake the lost detail into a normal map. TRELLIS.2 already had both (cumesh quadric simplification, and the normal map baking added with the `8gb` profile). Smart low poly adds the missing step, choosing *how many* faces the object deserves. It does not do quad retopology.
+
+There are two modes:
+
+- **Manual**: you set the face count. `decimation_target=12000`.
+- **Auto**: the mesh is measured (scale-invariant integrated mean curvature of noise-smoothed normals, plus a bonus per separate part) and the face count is interpolated, on a log scale, inside the range of a target platform: `mobile` 2k-15k, `vr` 5k-40k, `desktop` 10k-150k. You can also pass your own `(min, max)`.
+
+```python
+# Manual
+o_voxel.postprocess.to_glb(..., decimation_target=12000, bake_normal_map=True)
+# Auto
+glb = o_voxel.postprocess.to_glb(..., decimation_target='auto', lowpoly_platform='mobile', bake_normal_map=True)
+print(glb.metadata['face_target'], glb.metadata['lowpoly'])
+```
+
+```bash
+python example_8gb.py --image my.png --faces 8k                      # manual
+python example_8gb.py --image my.png --faces auto --platform mobile  # auto
+```
+
+In `app.py`, pick **Manual** or **Auto** under "Face count mode". Keep "Bake Normal Map" on for low counts. The auto thresholds are heuristics tuned on synthetic shapes; if a result is too heavy or too light, use a tighter `(min, max)` or switch to manual. Tests for the analysis: `python -m pytest tests`.
+
 #### Low-VRAM GPUs (8 GB)
 
 TRELLIS.2 runs on 8 GB cards with the `8gb` profile. The profile:
