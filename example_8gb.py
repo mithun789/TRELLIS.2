@@ -6,6 +6,8 @@ high-resolution surface detail.
 
     python example_8gb.py --image assets/example_image/T.png --out sample.glb
     python example_8gb.py --image my.png --faces 50000 --texture-size 4096 --video
+    python example_8gb.py --image my.png --faces 8k           # set the face count by hand
+    python example_8gb.py --image my.png --faces auto --platform mobile   # fit faces to the object
     python example_8gb.py --image my.png --fbx      # also save model.fbx (needs Blender)
 """
 import argparse
@@ -22,6 +24,7 @@ import time
 import torch
 from PIL import Image
 import o_voxel
+from o_voxel import smart_lowpoly
 
 
 def main():
@@ -32,7 +35,13 @@ def main():
     parser.add_argument('--profile', default='8gb', choices=list(vram_profiles.PROFILES))
     parser.add_argument('--resolution', choices=['512', '1024', '1536'], default=None,
                         help='Override the profile resolution.')
-    parser.add_argument('--faces', type=int, default=None, help='Target face count of the exported mesh.')
+    parser.add_argument('--faces', type=smart_lowpoly.parse_face_setting, default=None,
+                        help="Face count of the exported mesh: a number (50000, 8k) or 'auto' to "
+                             "adapt it to the object within the --platform range.")
+    parser.add_argument('--platform', default=smart_lowpoly.DEFAULT_PLATFORM,
+                        choices=list(smart_lowpoly.PLATFORM_PRESETS),
+                        help="Face range used by --faces auto: " + ', '.join(
+                            f'{k} {a}-{b}' for k, (a, b) in smart_lowpoly.PLATFORM_PRESETS.items()))
     parser.add_argument('--texture-size', type=int, default=None, choices=[1024, 2048, 4096])
     parser.add_argument('--no-normal-map', action='store_true', help='Skip normal map baking.')
     parser.add_argument('--steps', type=int, default=None,
@@ -53,6 +62,7 @@ def main():
     glb_args = dict(profile['glb'])
     if args.faces is not None:
         glb_args['decimation_target'] = args.faces
+    glb_args['lowpoly_platform'] = args.platform
     if args.texture_size is not None:
         glb_args['texture_size'] = args.texture_size
     if args.no_normal_map:
@@ -114,7 +124,7 @@ def main():
     )
     glb.export(args.out, extension_webp=True)
     print(f'Export: {time.time() - t0:.1f}s, {vram_profiles.peak_memory_report()}')
-    print(f'Saved {args.out} ({glb_args["decimation_target"]} target faces, '
+    print(f'Saved {args.out} ({glb.faces.shape[0]} faces, '
           f'{glb_args["texture_size"]}px textures, normal map: {glb_args["bake_normal_map"]})')
 
     if args.fbx:
