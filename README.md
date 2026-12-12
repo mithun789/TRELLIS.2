@@ -175,6 +175,25 @@ Upon execution, the script generates the following files:
 
 **Note:** The `.glb` file is exported in `OPAQUE` mode by default. Although the alpha channel is preserved within the texture map, it is not active initially. To enable transparency, import the asset into your 3D software and manually connect the texture's alpha channel to the material's opacity or alpha input.
 
+#### Multi-view input (several images of one object)
+
+Pass a list of images of the **same object from different angles** instead of one:
+
+```python
+images = [Image.open(p) for p in ["front.png", "side.png", "back.png"]]
+mesh = pipeline.run(images, multiview_mode="stochastic")[0]   # or "multidiffusion"
+```
+
+```bash
+python example_multiview.py --images front.png side.png back.png --out sample.glb
+```
+
+In `app.py`, open "Multi-view: more reference images" and add the extra views; the main image is the first view.
+
+How it works: TRELLIS.2 is trained on single images and has no camera poses, so the views are fused at inference time, as in the original TRELLIS multi-image mode. `stochastic` conditions each denoising step on one view in turn (same cost as one image). `multidiffusion` runs the model for every view at every step and averages the predictions (slower, views agree more). The code is in `trellis2/pipelines/multiview.py`; a single image takes exactly the old path.
+
+Tips: make the first image the clearest front view, keep the same object, scale and lighting in all views, and use 2-4 images. This is a conditioning blend, not photogrammetry, so it will not reproduce exact geometry from the views. Tests: `python -m pytest tests/test_multiview.py`.
+
 #### Low-VRAM GPUs (8 GB)
 
 TRELLIS.2 runs on 8 GB cards with the `8gb` profile. The profile:
