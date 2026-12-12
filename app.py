@@ -368,13 +368,22 @@ def image_to_3d(
     tex_slat_guidance_rescale: float,
     tex_slat_sampling_steps: int,
     tex_slat_rescale_t: float,
+    extra_views: Optional[list],
+    multiview_mode: str,
     req: gr.Request,
     progress=gr.Progress(track_tqdm=True),
 ) -> str:
+    # Extra reference views of the same object (the main image is the first view).
+    views = [image]
+    for item in extra_views or []:
+        im = item[0] if isinstance(item, (tuple, list)) else item
+        if isinstance(im, str):
+            im = Image.open(im)
+        views.append(pipeline.preprocess_image(im))
     # --- Sampling ---
     outputs, latents = vram_profiles.run_with_fallback(
         pipeline,
-        image,
+        views if len(views) > 1 else image,
         PROFILE,
         seed=seed,
         preprocess_image=False,
@@ -402,6 +411,7 @@ def image_to_3d(
             "1536": "1536_cascade",
         }[resolution],
         return_latent=True,
+        multiview_mode=multiview_mode.split()[0].lower() if len(views) > 1 else None,
     )
     mesh = outputs[0]
     mesh.simplify(PROFILE['preview_max_faces']) # nvdiffrast limit is 16777216
@@ -543,6 +553,12 @@ with gr.Blocks(delete_cache=(600, 600)) as demo:
             image_prompt = gr.Image(label="Image Prompt", format="png", image_mode="RGBA", type="pil", height=400)
             
             resolution = gr.Radio(["512", "1024", "1536"], label="Resolution", value="1024")
+            with gr.Accordion("Multi-view: more reference images (optional)", open=False):
+                gr.Markdown("Add more photos of the **same object** from other angles. The image above is the main (front) view.")
+                extra_views = gr.Gallery(label="Extra views", type="pil", columns=4, height=160, interactive=True)
+                multiview_mode = gr.Radio(
+                    ["stochastic (fast)", "multidiffusion (slower, views agree more)"],
+                    label="Fusion mode", value="stochastic (fast)")
             seed = gr.Slider(0, MAX_SEED, label="Seed", value=0, step=1)
             randomize_seed = gr.Checkbox(label="Randomize Seed", value=True)
             decimation_target = gr.Slider(10000, 1000000, label="Decimation Target (faces)", value=PROFILE['glb']['decimation_target'], step=10000)
@@ -625,6 +641,7 @@ with gr.Blocks(delete_cache=(600, 600)) as demo:
             ss_guidance_strength, ss_guidance_rescale, ss_sampling_steps, ss_rescale_t,
             shape_slat_guidance_strength, shape_slat_guidance_rescale, shape_slat_sampling_steps, shape_slat_rescale_t,
             tex_slat_guidance_strength, tex_slat_guidance_rescale, tex_slat_sampling_steps, tex_slat_rescale_t,
+            extra_views, multiview_mode,
         ],
         outputs=[output_buf, preview_output],
     )

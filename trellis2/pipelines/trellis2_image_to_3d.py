@@ -5,6 +5,7 @@ import numpy as np
 from PIL import Image
 from .base import Pipeline
 from . import samplers, rembg
+from . import multiview
 from ..modules.sparse import SparseTensor
 from ..modules import image_feature_extractor
 from ..representations import Mesh, MeshWithVoxel
@@ -76,6 +77,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
             'roughness': slice(4, 5),
             'alpha': slice(5, 6),
         }
+        self.multiview_mode = 'stochastic'
         self._device = 'cpu'
 
     @classmethod
@@ -112,6 +114,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
             'roughness': slice(4, 5),
             'alpha': slice(5, 6),
         }
+        pipeline.multiview_mode = 'stochastic'
         pipeline._device = 'cpu'
 
         return pipeline
@@ -185,6 +188,14 @@ class Trellis2ImageTo3DPipeline(Pipeline):
             'neg_cond': neg_cond,
         }
 
+    def get_cond_multi(self, images: List[Image.Image], resolution: int) -> dict:
+        """
+        Conditioning for several views of one object. Each view is encoded on its
+        own; the sampler wrapper in `multiview.py` fuses them while denoising.
+        """
+        conds = [self.get_cond([im], resolution, include_neg_cond=False)['cond'] for im in images]
+        return {'cond': multiview.MultiCond(conds), 'neg_cond': torch.zeros_like(conds[0])}
+
     def sample_sparse_structure(
         self,
         cond: dict,
@@ -210,7 +221,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         if self.low_vram:
             self._onload(flow_model)
         z_s = self.sparse_structure_sampler.sample(
-            flow_model,
+            multiview.wrap_if_multi(flow_model, cond, self.multiview_mode),
             noise,
             **cond,
             **sampler_params,
@@ -258,7 +269,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         if self.low_vram:
             self._onload(flow_model)
         slat = self.shape_slat_sampler.sample(
-            flow_model,
+            multiview.wrap_if_multi(flow_model, cond, self.multiview_mode),
             noise,
             **cond,
             **sampler_params,
@@ -303,7 +314,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         if self.low_vram:
             self._onload(flow_model_lr)
         slat = self.shape_slat_sampler.sample(
-            flow_model_lr,
+            multiview.wrap_if_multi(flow_model_lr, lr_cond, self.multiview_mode),
             noise,
             **lr_cond,
             **sampler_params,
@@ -347,7 +358,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         if self.low_vram:
             self._onload(flow_model)
         slat = self.shape_slat_sampler.sample(
-            flow_model,
+            multiview.wrap_if_multi(flow_model, cond, self.multiview_mode),
             noise,
             **cond,
             **sampler_params,
@@ -414,7 +425,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         if self.low_vram:
             self._onload(flow_model)
         slat = self.tex_slat_sampler.sample(
-            flow_model,
+            multiview.wrap_if_multi(flow_model, cond, self.multiview_mode),
             noise,
             concat_cond=shape_slat,
             **cond,
@@ -488,7 +499,7 @@ class Trellis2ImageTo3DPipeline(Pipeline):
     @torch.no_grad()
     def run(
         self,
-        image: Image.Image,
+        image: Union[Image.Image, List[Image.Image]],
         num_samples: int = 1,
         seed: int = 42,
         sparse_structure_sampler_params: dict = {},
@@ -498,12 +509,14 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         return_latent: bool = False,
         pipeline_type: Optional[str] = None,
         max_num_tokens: int = 49152,
+        multiview_mode: Optional[str] = None,
     ) -> List[MeshWithVoxel]:
         """
         Run the pipeline.
 
         Args:
-            image (Image.Image): The image prompt.
+            image (Image.Image | list[Image.Image]): The image prompt. A list of several
+                views of the same object enables multi-view generation (see multiview.py).
             num_samples (int): The number of samples to generate.
             seed (int): The random seed.
             sparse_structure_sampler_params (dict): Additional parameters for the sparse structure sampler.
@@ -513,6 +526,8 @@ class Trellis2ImageTo3DPipeline(Pipeline):
             return_latent (bool): Whether to return the latent codes.
             pipeline_type (str): The type of the pipeline. Options: '512', '1024', '1024_cascade', '1536_cascade'.
             max_num_tokens (int): The maximum number of tokens to use.
+            multiview_mode (str): With several images, 'stochastic' (one view per step,
+                default) or 'multidiffusion' (average all views every step).
         """
         # Check pipeline type
         pipeline_type = pipeline_type or self.default_pipeline_type
@@ -533,11 +548,20 @@ class Trellis2ImageTo3DPipeline(Pipeline):
         else:
             raise ValueError(f"Invalid pipeline type: {pipeline_type}")
         
+        images = list(image) if isinstance(image, (list, tuple)) else [image]
+        if len(images) == 0:
+            raise ValueError("At least one image is required.")
+        if multiview_mode is not None:
+            if multiview_mode not in multiview.MODES:
+                raise ValueError(f"Invalid multiview_mode: {multiview_mode}. Choose from {multiview.MODES}")
+            self.multiview_mode = multiview_mode
         if preprocess_image:
-            image = self.preprocess_image(image)
+            images = [self.preprocess_image(im) for im in images]
         torch.manual_seed(seed)
-        cond_512 = self.get_cond([image], 512)
-        cond_1024 = self.get_cond([image], 1024) if pipeline_type != '512' else None
+        multi = len(images) > 1
+        get = self.get_cond_multi if multi else (lambda ims, r: self.get_cond(ims, r))
+        cond_512 = get(images, 512)
+        cond_1024 = get(images, 1024) if pipeline_type != '512' else None
         ss_res = {'512': 32, '1024': 64, '1024_cascade': 32, '1536_cascade': 32}[pipeline_type]
         coords = self.sample_sparse_structure(
             cond_512, ss_res,
